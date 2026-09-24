@@ -173,7 +173,6 @@ impl LCDStatus {
     const PPU_MODE: u8 = 0b11;
     const INTERRUPT_SELECT: u8 = 0b0111_1000;
 
-    #[allow(dead_code, reason = "used by tests and reserved for raw STAT access")]
     pub const fn bits(self) -> u8 {
         self.0
     }

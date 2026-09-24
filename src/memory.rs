@@ -73,6 +73,7 @@ impl Memory<'_> {
                 self.data[(address - 0x2000) as usize]
             },
             0xff00 => self.joypad_value(self.reg().joypad),
+            0xff41 => self.reg().lcd_stat.bits() | 0x80,
             0xfe00..=0xffff => {
                 self.data[address as usize]
             },
@@ -302,6 +303,15 @@ mod tests {
 
         memory.write8(0xff41, 0);
         assert_eq!(memory.read8(0xff41) & 0x7f, 0b0000_0111);
+    }
+
+    #[test]
+    fn stat_unused_bit_reads_high() {
+        let rom = [0; 0x150];
+        let memory = Memory::with_rom_buffer(&rom);
+
+        assert_eq!(memory.reg().lcd_stat.bits() & 0x80, 0);
+        assert_ne!(memory.read8(0xff41) & 0x80, 0);
     }
 
     #[test]
