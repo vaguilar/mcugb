@@ -23,8 +23,7 @@ pub struct CPU {
     #[expect(dead_code, reason = "reserved for HALT instruction state")]
     pub halt: bool,
     pub interrupts: bool,
-    #[expect(dead_code, reason = "reserved while interrupt state handling is completed")]
-    pub interrupt_enable: bool,
+    ime_enable_delay: u8,
     #[expect(dead_code, reason = "reserved while interrupt state handling is completed")]
     pub interrupt_flag: bool,
     pub timer_cycles: u16,
@@ -51,7 +50,7 @@ impl CPU {
             reg: Default::default(),
             halt: false,
             interrupts: false,
-            interrupt_enable: false,
+            ime_enable_delay: 0,
             interrupt_flag: false,
             timer_cycles: 0,
             divider_cycles: 0,
@@ -178,6 +177,13 @@ impl CPU {
         } else {
             self.execute(mem, op)
         };
+
+        if self.ime_enable_delay > 0 {
+            self.ime_enable_delay -= 1;
+            if self.ime_enable_delay == 0 {
+                self.interrupts = true;
+            }
+        }
 
         if self.interrupts {
             let interrupt_flag = mem.reg().interrupts;
@@ -1511,6 +1517,7 @@ impl CPU {
             0xd9 => {
                 // reti
                 self.pc = self.pop_stack(mem);
+                self.ime_enable_delay = 0;
                 self.interrupts = true;
                 16
             }
@@ -1661,6 +1668,7 @@ impl CPU {
             }
             0xf3 => {
                 // disable int
+                self.ime_enable_delay = 0;
                 self.interrupts = false;
                 4
             }
@@ -1712,7 +1720,9 @@ impl CPU {
             }
             0xfb => {
                 // enable int
-                self.interrupts = true;
+                if self.ime_enable_delay == 0 {
+                    self.ime_enable_delay = 2;
+                }
                 4
             }
             0xfc => {
@@ -2285,6 +2295,26 @@ mod tests {
 
         assert_eq!(memory.reg().timer_divider, 2);
         assert_eq!(cpu.divider_cycles, 8);
+    }
+
+    #[test]
+    fn ei_enables_interrupts_after_the_following_instruction() {
+        let mut rom = [0; 0x150];
+        rom[0x100] = 0xfb;
+        rom[0x101] = 0x00;
+        let mut memory = test_memory(&rom);
+        memory.reg_mut().interrupt_enable.insert(Interrupt::Timer);
+        memory.reg_mut().interrupts.insert(Interrupt::Timer);
+        let mut cpu = CPU::new();
+
+        assert_eq!(cpu.step(&mut memory), 4);
+        assert_eq!((cpu.pc, cpu.sp), (0x101, 0xfffe));
+        assert!(memory.reg().interrupts.contains(Interrupt::Timer));
+
+        assert_eq!(cpu.step(&mut memory), 4);
+        assert_eq!((cpu.pc, cpu.sp), (0x0050, 0xfffc));
+        assert_eq!(memory.read16(0xfffc), 0x0102);
+        assert!(!memory.reg().interrupts.contains(Interrupt::Timer));
     }
 
     #[test]
