@@ -81,7 +81,7 @@ impl Memory<'_> {
 
     pub fn read16(&self, addr: u16) -> u16 {
         let top: u16 = self.read8(addr) as u16;
-        let bottom: u16 = (self.read8(addr + 1) as u16) << 8;
+        let bottom: u16 = (self.read8(addr.wrapping_add(1)) as u16) << 8;
         bottom | top
     }
 
@@ -164,7 +164,7 @@ impl Memory<'_> {
 
     pub fn write16(&mut self, addr: u16, val: u16) {
         self.write8(addr, (val & 0xff) as u8);
-        self.write8(addr + 1, (val >> 8) as u8);
+        self.write8(addr.wrapping_add(1), (val >> 8) as u8);
     }
 
     pub fn mem_dma(&mut self, addr: u16) {
@@ -336,6 +336,21 @@ mod tests {
 
         memory.write8(0xc456, 0x99);
         assert_eq!(memory.read8(0xe456), 0x99);
+    }
+
+    #[test]
+    fn word_accesses_wrap_past_ffff() {
+        let mut rom = rom_with_cartridge_type(0x03);
+        rom[0] = 0x12;
+        let mut memory = Memory::with_rom_buffer(&rom);
+        memory.data[0xffff] = 0x34;
+
+        assert_eq!(memory.read16(0xffff), 0x1234);
+
+        memory.write16(0xffff, 0x0a56);
+        assert_eq!(memory.data[0xffff], 0x56);
+        memory.write8(0xa000, 0x42);
+        assert_eq!(memory.read8(0xa000), 0x42);
     }
 
     #[test]
