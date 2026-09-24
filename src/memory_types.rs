@@ -70,10 +70,19 @@ pub struct TimerControl(u8);
 impl TimerControl {
     const CLOCK_SELECT: u8 = 0b11;
     const ENABLE: u8 = 1 << 2;
+    const VALID: u8 = Self::ENABLE | Self::CLOCK_SELECT;
 
     #[allow(dead_code, reason = "used by tests and direct register initialization")]
     pub const fn from_bits(bits: u8) -> Self {
         Self(bits)
+    }
+
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub fn write(&mut self, bits: u8) {
+        self.0 = bits & Self::VALID;
     }
 
     pub const fn enabled(self) -> bool {
