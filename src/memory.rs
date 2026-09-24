@@ -151,6 +151,9 @@ impl Memory<'_> {
             0xff41 => {
                 self.reg_mut().lcd_stat.write(val);
             },
+            0xff44 => {
+                // LY is read-only to the CPU.
+            },
             0xff46 => {
                 // dma
                 self.reg_mut().oam_dma_source_address = val;
@@ -299,6 +302,17 @@ mod tests {
 
         memory.write8(0xff41, 0);
         assert_eq!(memory.read8(0xff41) & 0x7f, 0b0000_0111);
+    }
+
+    #[test]
+    fn writes_do_not_change_ly() {
+        let rom = [0; 0x150];
+        let mut memory = Memory::with_rom_buffer(&rom);
+        memory.reg_mut().lcd_y = 42;
+
+        memory.write8(0xff44, 99);
+
+        assert_eq!(memory.reg().lcd_y, 42);
     }
 
     #[test]
