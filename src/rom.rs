@@ -104,7 +104,7 @@ impl ROM<'_> {
 
     pub fn title(&self) -> &str {
         let mut title_end = 0;
-        while self.header.title[title_end] != 0 && title_end < 16 {
+        while title_end < self.header.title.len() && self.header.title[title_end] != 0 {
             title_end += 1;
         }
         std::str::from_utf8(&self.header.title[..title_end]).expect("invalid utf-8 sequence for ROM title")
@@ -153,5 +153,15 @@ mod tests {
         let rom = ROM::new(&buffer);
 
         assert_eq!(rom.cartridge_controller(), CartridgeController::NoMBC { has_ram: true });
+    }
+
+    #[test]
+    fn title_accepts_all_sixteen_bytes() {
+        let mut buffer = [0; 0x150];
+        buffer[0x134..0x144].copy_from_slice(b"ABCDEFGHIJKLMNOP");
+
+        let rom = ROM::new(&buffer);
+
+        assert_eq!(rom.title(), "ABCDEFGHIJKLMNOP");
     }
 }
