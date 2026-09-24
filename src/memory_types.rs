@@ -13,6 +13,8 @@ pub enum Interrupt {
 pub struct InterruptFlags(u8);
 
 impl InterruptFlags {
+    const VALID: u8 = 0b0001_1111;
+
     #[allow(dead_code, reason = "used by tests and direct register initialization")]
     pub const fn from_bits(bits: u8) -> Self {
         Self(bits)
@@ -33,6 +35,10 @@ impl InterruptFlags {
 
     pub fn remove(&mut self, interrupt: Interrupt) {
         self.0 &= !(interrupt as u8);
+    }
+
+    pub fn write(&mut self, bits: u8) {
+        self.0 = bits & Self::VALID;
     }
 }
 

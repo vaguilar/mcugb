@@ -73,6 +73,7 @@ impl Memory<'_> {
                 self.data[(address - 0x2000) as usize]
             },
             0xff00 => self.joypad_value(self.reg().joypad),
+            0xff0f => self.reg().interrupts.bits() | 0xe0,
             0xff41 => self.reg().lcd_stat.bits() | 0x80,
             0xfe00..=0xffff => {
                 self.data[address as usize]
@@ -148,6 +149,9 @@ impl Memory<'_> {
                 // joypad, only top nibble is writable
                 let joypad = self.joypad_value(val);
                 self.reg_mut().joypad = joypad;
+            },
+            0xff0f => {
+                self.reg_mut().interrupts.write(val);
             },
             0xff41 => {
                 self.reg_mut().lcd_stat.write(val);
@@ -289,6 +293,19 @@ mod tests {
 
         memory.data[0xff06] = 0x99;
         assert_eq!(memory.reg().timer_tma, 0x99);
+    }
+
+    #[test]
+    fn interrupt_flags_mask_unused_bits() {
+        let rom = [0; 0x150];
+        let mut memory = Memory::with_rom_buffer(&rom);
+
+        memory.write8(0xff0f, 0xff);
+        assert_eq!(memory.reg().interrupts.bits(), 0x1f);
+        assert_eq!(memory.read8(0xff0f), 0xff);
+
+        memory.write8(0xff0f, 0);
+        assert_eq!(memory.read8(0xff0f), 0xe0);
     }
 
     #[test]
