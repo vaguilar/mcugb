@@ -136,13 +136,13 @@ impl CPU {
     // Stack
 
     pub fn push_stack(&mut self, mem: &mut Memory, value: u16) {
-        self.sp -= 2;
+        self.sp = self.sp.wrapping_sub(2);
         mem.write16(self.sp, value);
     }
 
     pub fn pop_stack(&mut self, mem: &mut Memory) -> u16 {
         let result = mem.read16(self.sp);
-        self.sp += 2;
+        self.sp = self.sp.wrapping_add(2);
         result
     }
 
@@ -150,13 +150,13 @@ impl CPU {
 
     pub fn fetch8(&mut self, mem: &mut Memory) -> u8 {
         let result = mem.read8(self.pc);
-        self.pc += 1;
+        self.pc = self.pc.wrapping_add(1);
         result
     }
 
     pub fn fetch16(&mut self, mem: &mut Memory) -> u16 {
         let result = mem.read16(self.pc);
-        self.pc += 2;
+        self.pc = self.pc.wrapping_add(2);
         result
     }
 
@@ -2074,6 +2074,36 @@ mod tests {
 
     fn test_memory(rom: &[u8]) -> Memory<'_> {
         Memory::with_rom_buffer(rom)
+    }
+
+    #[test]
+    fn fetch_and_stack_operations_wrap() {
+        let mut rom = [0; 0x150];
+        rom[0] = 0x12;
+        let mut memory = test_memory(&rom);
+        memory.write8(0xffff, 0x42);
+        let mut cpu = CPU::new();
+        cpu.pc = 0xffff;
+
+        assert_eq!(cpu.fetch8(&mut memory), 0x42);
+        assert_eq!(cpu.pc, 0);
+        memory.write16(0xfffe, 0x3456);
+
+        cpu.pc = 0xfffe;
+        assert_eq!(cpu.fetch16(&mut memory), 0x3456);
+        assert_eq!(cpu.pc, 0);
+
+        cpu.pc = 0xffff;
+        assert_eq!(cpu.fetch16(&mut memory), 0x1234);
+        assert_eq!(cpu.pc, 1);
+        cpu.sp = 0;
+
+        cpu.push_stack(&mut memory, 0x1234);
+        assert_eq!(cpu.sp, 0xfffe);
+        assert_eq!(memory.read16(0xfffe), 0x1234);
+
+        assert_eq!(cpu.pop_stack(&mut memory), 0x1234);
+        assert_eq!(cpu.sp, 0);
     }
 
     fn execute_with_flags(opcode: u8, operands: &[u8], flags: u8) -> (CPU, u16) {
