@@ -48,7 +48,9 @@ impl Memory<'_> {
             },
             0x4000..=0x7fff => {
                 // TODO: switchable ROM bank
-                let adjusted_address = 0x4000 * (self.memory_bank - 1) + (address as usize);
+                // selecting bank 0 maps to bank 1 (avoids usize underflow)
+                let bank = self.memory_bank.max(1);
+                let adjusted_address = 0x4000 * (bank - 1) + (address as usize);
                 self.rom.buffer[adjusted_address]
             },
             0x8000..=0x9fff => {
@@ -309,6 +311,19 @@ mod tests {
 
         assert_eq!(memory.reg().wy, 42);
         assert_eq!(memory.reg().wx, 111);
+    }
+
+    #[test]
+    fn selecting_rom_bank_zero_reads_bank_one() {
+        let mut rom = vec![0; 0x8000];
+        rom[0x147] = 0x01;
+        rom[0x148] = 5; // 64 banks
+        rom[0x4000] = 0x42;
+        let mut memory = Memory::with_rom_buffer(&rom);
+
+        memory.write8(0x2000, 0x00);
+
+        assert_eq!(memory.read8(0x4000), 0x42);
     }
 
     #[test]
