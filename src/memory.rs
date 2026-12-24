@@ -1,11 +1,13 @@
-use crate::rom::{CartridgeController, ROM, ROMSize};
+use crate::rom::{CartridgeController, ROM, ROMSize, RAM_BANK_SIZE, ROM_BANK_SIZE};
 use crate::memory_types::{IORegisters, Joypad, PPUMode};
 
 pub struct Memory<'a> {
     pub rom: ROM<'a>,
     pub data: [u8; 65536],
     pub joypad_states: [u8; 2],
-    memory_bank: usize,
+    external_ram: Vec<u8>,
+    rom_bank: usize,
+    ram_bank: usize,
     external_ram_enabled: bool,
 }
 
@@ -20,11 +22,14 @@ impl Memory<'_> {
             rom.cartridge_controller(),
             CartridgeController::NoMBC { has_ram: true },
         );
+        let external_ram = vec![0; rom.header.ram_size.allocation_size()];
         let mut memory = Memory {
             rom,
             data: [0; 65536],
             joypad_states: [0, 0],
-            memory_bank: 1,
+            external_ram,
+            rom_bank: 1,
+            ram_bank: 0,
             external_ram_enabled,
         };
         memory.reg_mut().lcd_stat.set_ppu_mode(PPUMode::VBlank);
@@ -47,11 +52,10 @@ impl Memory<'_> {
                 self.rom.buffer[address as usize]
             },
             0x4000..=0x7fff => {
-                // TODO: switchable ROM bank
-                // selecting bank 0 maps to bank 1 (avoids usize underflow)
-                let bank = self.memory_bank.max(1);
-                let adjusted_address = 0x4000 * (bank - 1) + (address as usize);
-                self.rom.buffer[adjusted_address]
+                // switchable ROM bank, wrapping past the end of the ROM
+                let bank_count = (self.rom.buffer.len() / ROM_BANK_SIZE).max(1);
+                let bank = self.rom_bank % bank_count;
+                self.rom.buffer[bank * ROM_BANK_SIZE + (address as usize - 0x4000)]
             },
             0x8000..=0x9fff => {
                 // vram
@@ -95,29 +99,10 @@ impl Memory<'_> {
                 self.set_external_ram_enabled(addr, val);
             },
             0x2000..=0x3fff => {
-                // TODO: implement all ROM sizes
-                match self.rom.header.rom_size {
-                    ROMSize::BANKS2 => {
-                        // noop
-                    },
-                    ROMSize::BANKS64 => {
-                        match addr {
-                            0x2000..=0x2fff => {
-                                self.memory_bank &= !0xff;
-                                self.memory_bank |= val as usize;
-                            },
-                            0x3000..=0x3fff => {
-                                self.memory_bank &= !0x100;
-                                self.memory_bank |= ((val & 0x1) as usize) << 8;
-                            },
-                            _ => {},
-                        }
-                    },
-                    _ => { panic!("not supported yet!") }
-                }
+                self.select_rom_bank(addr, val);
             },
             0x4000..=0x5fff => {
-                // TODO: ???
+                self.select_ram_bank(val);
             },
             0x6000..=0x7fff => {
                 // TODO: actually switch memory mode
@@ -210,15 +195,53 @@ impl Memory<'_> {
         }
     }
 
-    fn external_ram_index(&self, address: u16) -> Option<usize> {
+    fn select_rom_bank(&mut self, address: u16, value: u8) {
         match self.rom.cartridge_controller() {
+            CartridgeController::NoMBC { .. } => {},
+            CartridgeController::MBC1 { .. } => {
+                // TODO: upper two bank bits, selected through $4000-$5FFF
+                self.rom_bank = ((value & 0x1f) as usize).max(1);
+            },
+            CartridgeController::MBC3 { .. } => {
+                // one 7-bit register, where bank 0 selects bank 1
+                self.rom_bank = ((value & 0x7f) as usize).max(1);
+            },
+            CartridgeController::MBC5 { .. } => {
+                // 9-bit register split across two ranges, bank 0 is selectable
+                self.rom_bank = if address < 0x3000 {
+                    (self.rom_bank & 0x100) | value as usize
+                } else {
+                    (self.rom_bank & 0xff) | (((value & 1) as usize) << 8)
+                };
+            },
+            controller => {
+                if !matches!(self.rom.header.rom_size, ROMSize::BANKS2) {
+                    panic!("ROM banking not supported yet for {:?}", controller);
+                }
+            },
+        }
+    }
+
+    fn select_ram_bank(&mut self, value: u8) {
+        // TODO: MBC1 and MBC5 RAM banking
+        if let CartridgeController::MBC3 { .. } = self.rom.cartridge_controller() {
+            self.ram_bank = (value & 0x0f) as usize;
+        }
+    }
+
+    /// Maps a bus address in $A000-$BFFF to an offset into `external_ram`.
+    fn external_ram_index(&self, address: u16) -> Option<usize> {
+        let offset = address as usize - 0xa000;
+        match self.rom.cartridge_controller() {
+            // $08-$0C select clock registers, which are not implemented
+            CartridgeController::MBC3 { .. } if self.ram_bank > 3 => None,
             CartridgeController::NoMBC { has_ram: true }
             | CartridgeController::MBC1 { has_ram: true }
             | CartridgeController::MBC3 { has_ram: true, .. }
-            | CartridgeController::MBC5 { has_ram: true, .. } => Some(address as usize),
-            CartridgeController::MBC2 => {
-                Some(0xa000 + ((address as usize - 0xa000) & 0x01ff))
+            | CartridgeController::MBC5 { has_ram: true, .. } => {
+                Some((self.ram_bank * RAM_BANK_SIZE + offset) % self.external_ram.len())
             },
+            CartridgeController::MBC2 => Some(offset & 0x01ff),
             _ => None,
         }
     }
@@ -230,9 +253,9 @@ impl Memory<'_> {
 
         match self.external_ram_index(address) {
             Some(index) if self.rom.cartridge_controller() == CartridgeController::MBC2 => {
-                0xf0 | self.data[index]
+                0xf0 | self.external_ram[index]
             },
-            Some(index) => self.data[index],
+            Some(index) => self.external_ram[index],
             None => 0xff,
         }
     }
@@ -243,7 +266,7 @@ impl Memory<'_> {
         }
 
         if let Some(index) = self.external_ram_index(address) {
-            self.data[index] = if self.rom.cartridge_controller() == CartridgeController::MBC2 {
+            self.external_ram[index] = if self.rom.cartridge_controller() == CartridgeController::MBC2 {
                 value & 0x0f
             } else {
                 value
@@ -483,5 +506,93 @@ mod tests {
 
         memory.write8(0x0000, 0x00);
         assert_eq!(memory.read8(0xa000), 0xff);
+    }
+
+    /// Each 16 KiB bank starts with its own little-endian bank number.
+    fn banked_rom(cartridge_type: u8, bank_count: usize, ram_size: u8) -> Vec<u8> {
+        let mut rom = vec![0; bank_count * 0x4000];
+        for (bank, data) in rom.chunks_mut(0x4000).enumerate() {
+            data[..2].copy_from_slice(&(bank as u16).to_le_bytes());
+        }
+        rom[0x147] = cartridge_type;
+        rom[0x148] = (bank_count / 2).trailing_zeros() as u8;
+        rom[0x149] = ram_size;
+        rom
+    }
+
+    #[test]
+    fn mbc3_selects_rom_banks_with_one_seven_bit_register() {
+        let rom = banked_rom(0x13, 128, 3);
+        let mut memory = Memory::with_rom_buffer(&rom);
+        assert_eq!(memory.read16(0x4000), 1);
+
+        for (address, value, bank) in [
+            (0x2000, 0x00, 1),
+            (0x2000, 0x2a, 0x2a),
+            (0x3fff, 0x15, 0x15),
+            (0x3000, 0x00, 1),
+            (0x2000, 0xff, 0x7f),
+        ].iter().copied() {
+            memory.write8(address, value);
+            assert_eq!(memory.read16(0x4000), bank);
+            assert_eq!(memory.read16(0x0000), 0);
+        }
+    }
+
+    #[test]
+    fn rom_bank_selection_wraps_to_rom_size() {
+        let rom = banked_rom(0x13, 64, 3);
+        let mut memory = Memory::with_rom_buffer(&rom);
+
+        memory.write8(0x2000, 0x45);
+
+        assert_eq!(memory.read16(0x4000), 5);
+    }
+
+    #[test]
+    fn mbc5_selects_nine_bit_rom_banks_including_zero() {
+        let rom = banked_rom(0x19, 512, 0);
+        let mut memory = Memory::with_rom_buffer(&rom);
+
+        memory.write8(0x3000, 0x01);
+        memory.write8(0x2000, 0x23);
+        assert_eq!(memory.read16(0x4000), 0x123);
+
+        memory.write8(0x3000, 0x00);
+        memory.write8(0x2000, 0x00);
+        assert_eq!(memory.read16(0x4000), 0);
+    }
+
+    #[test]
+    fn mbc3_ram_banks_are_independent() {
+        let rom = banked_rom(0x13, 64, 3);
+        let mut memory = Memory::with_rom_buffer(&rom);
+        memory.write8(0x0000, 0x0a);
+
+        for bank in 0..4 {
+            memory.write8(0x4000, bank);
+            memory.write8(0xa000, 0x10 + bank);
+            memory.write8(0xbfff, 0x20 + bank);
+        }
+        for bank in 0..4 {
+            memory.write8(0x5fff, bank);
+            assert_eq!(memory.read8(0xa000), 0x10 + bank);
+            assert_eq!(memory.read8(0xbfff), 0x20 + bank);
+        }
+    }
+
+    #[test]
+    fn mbc3_clock_registers_do_not_alias_ram() {
+        let rom = banked_rom(0x10, 64, 3);
+        let mut memory = Memory::with_rom_buffer(&rom);
+        memory.write8(0x0000, 0x0a);
+        memory.write8(0xa000, 0x42);
+
+        memory.write8(0x4000, 0x08);
+        memory.write8(0xa000, 0x99);
+        assert_eq!(memory.read8(0xa000), 0xff);
+
+        memory.write8(0x4000, 0x00);
+        assert_eq!(memory.read8(0xa000), 0x42);
     }
 }

@@ -1,3 +1,6 @@
+pub const ROM_BANK_SIZE: usize = 0x4000;
+pub const RAM_BANK_SIZE: usize = 0x2000;
+
 pub struct ROM<'a> {
     pub header: ROMHeader,
     pub buffer: &'a [u8],
@@ -32,6 +35,19 @@ pub enum RAMSize {
     Banks4,
     Banks16,
     Banks8,
+}
+
+impl RAMSize {
+    /// Bytes to allocate for external RAM. Always at least one bank, since the
+    /// controller, not this field, decides whether RAM is mapped.
+    pub const fn allocation_size(&self) -> usize {
+        RAM_BANK_SIZE * match self {
+            Self::None | Self::Unused | Self::Banks1 => 1,
+            Self::Banks4 => 4,
+            Self::Banks8 => 8,
+            Self::Banks16 => 16,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
