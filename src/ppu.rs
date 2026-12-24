@@ -25,6 +25,8 @@ pub struct PPU {
     pub clock: u16,
     lcd_on: bool,
     stat_active: bool,
+    /// Next window row to draw; only advances on lines that show the window.
+    window_line: u8,
     sprite_buffer: [OAMSprite; 10],
 }
 
@@ -84,7 +86,7 @@ fn sprite_tile_id(tile_id: u8, sprite_height: u8) -> u8 {
 
 impl PPU {
     pub fn new() -> PPU {
-        PPU { clock: 0, lcd_on: true, stat_active: false, sprite_buffer: Default::default() }
+        PPU { clock: 0, lcd_on: true, stat_active: false, window_line: 0, sprite_buffer: Default::default() }
     }
 
     pub fn step(&mut self, mem: &mut Memory, buffer: &mut [u8], cycles: u16) -> (bool, bool) {
@@ -114,6 +116,7 @@ impl PPU {
 
                     if mem.reg().lcd_y == 144 {
                         mem.reg_mut().lcd_stat.set_ppu_mode(PPUMode::VBlank);
+                        self.window_line = 0;
                         vblank = true;
                         redraw = true;
                     } else {
@@ -181,6 +184,7 @@ impl PPU {
     fn turn_off(&mut self, mem: &mut Memory, buffer: &mut [u8]) {
         self.lcd_on = false;
         self.stat_active = false;
+        self.window_line = 0;
         self.clock = 0;
         mem.reg_mut().lcd_y = 0;
         mem.reg_mut().lcd_stat.set_ppu_mode(PPUMode::HBlank);
@@ -224,11 +228,12 @@ impl PPU {
         };
         let window_start_x = mem.reg().wx as i16 - 7;
         let window_start_y = mem.reg().wy;
-        let window_line = ly.wrapping_sub(window_start_y);
+        let window_line = self.window_line;
         let background_enabled = mem.reg().lcd_control.bg_and_window_enable_priority();
         let window_active = background_enabled
             && mem.reg().lcd_control.window_enable()
-            && ly >= window_start_y;
+            && ly >= window_start_y
+            && window_start_x < 160;
 
         for x in 0..160u8 {
             let window_x = x as i16 - window_start_x;
@@ -290,6 +295,10 @@ impl PPU {
             };
 
             PPU::set_pixel(buffer, x, ly, color as usize);
+        }
+
+        if window_active {
+            self.window_line += 1;
         }
     }
 
@@ -794,5 +803,27 @@ mod tests {
             }
             assert_eq!(count, expected, "select {:#04x}, LYC {}", select, lyc);
         }
+    }
+
+    #[test]
+    fn window_resumes_at_the_next_row_after_being_hidden() {
+        let rom = [0; 0x150];
+        let mut memory = Memory::with_rom_buffer(&rom);
+        let mut buffer = vec![0; 256 * 144 * 2];
+        let mut ppu = PPU::new();
+        memory.reg_mut().bg_palette_data = DMGPalette::from_bits(0xe4);
+        memory.reg_mut().wx = 7;
+        memory.write8(0x9c00, 1);
+        memory.write8(0x8012, 0b1000_0000); // tile 1, row 1
+
+        for ly in 0..6 {
+            let window_enable = if ly == 0 || ly == 5 { 1 << 5 } else { 0 };
+            memory.reg_mut().lcd_control = LCDControl::from_bits(0b1101_0001 | window_enable);
+            memory.reg_mut().lcd_y = ly;
+            ppu.draw_scanline(&mut memory, &mut buffer);
+        }
+
+        assert_pixel_color(&buffer, 0, 0, 0);
+        assert_pixel_color(&buffer, 0, 5, 1);
     }
 }
