@@ -28,6 +28,8 @@ pub struct PPU {
     /// Next window row to draw; only advances on lines that show the window.
     window_line: u8,
     sprite_buffer: [OAMSprite; 10],
+    /// Sprite height used to fill `sprite_buffer`.
+    sprite_height: u8,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -86,7 +88,7 @@ fn sprite_tile_id(tile_id: u8, sprite_height: u8) -> u8 {
 
 impl PPU {
     pub fn new() -> PPU {
-        PPU { clock: 0, lcd_on: true, stat_active: false, window_line: 0, sprite_buffer: Default::default() }
+        PPU { clock: 0, lcd_on: true, stat_active: false, window_line: 0, sprite_buffer: Default::default(), sprite_height: 8 }
     }
 
     pub fn step(&mut self, mem: &mut Memory, buffer: &mut [u8], cycles: u16) -> (bool, bool) {
@@ -144,11 +146,11 @@ impl PPU {
                     // that overlap with this scanline, and store them in our
                     // sprite buffer
                     let ly = mem.reg().lcd_y;
-                    let sprite_height = if mem.reg().lcd_control.obj_double_height() { 16 } else { 8 };
+                    self.sprite_height = if mem.reg().lcd_control.obj_double_height() { 16 } else { 8 };
                     let mut i = 0;
                     for index in 0..40 {
                         let sprite = read_oam_sprite(mem, index);
-                        let sprite_y_end = sprite.screen_y() + sprite_height;
+                        let sprite_y_end = sprite.screen_y() + self.sprite_height as i16;
                         let ly = ly as i16;
                         if sprite.x != 0 && ly >= sprite.screen_y() && ly < sprite_y_end {
                             self.sprite_buffer[i] = sprite;
@@ -269,10 +271,9 @@ impl PPU {
                 (0, 0)
             };
 
-            let sprite_height = if mem.reg().lcd_control.obj_double_height() { 16 } else { 8 };
             let sprite = if mem.reg().lcd_control.obj_enable() {
                 self.sprite_buffer.iter().enumerate().filter_map(|(oam_order, sprite)| {
-                    sprite.pixel(mem, x, ly, sprite_height).map(|pixel| {
+                    sprite.pixel(mem, x, ly, self.sprite_height as u16).map(|pixel| {
                         (sprite.x, oam_order, sprite, pixel)
                     })
                 }).min_by_key(|(sprite_x, oam_order, _, _)| (*sprite_x, *oam_order))
@@ -663,6 +664,7 @@ mod tests {
         let mut memory = Memory::with_rom_buffer(&rom);
         let mut buffer = vec![0; 256 * 144 * 2];
         let mut ppu = PPU::new();
+        ppu.sprite_height = 16;
         memory.reg_mut().lcd_control = LCDControl::from_bits((1 << 2) | (1 << 1));
         memory.reg_mut().object_palette_0 = DMGPalette::from_bits(0xe4);
         memory.write8(0x801e, 0b1000_0000);
@@ -825,5 +827,25 @@ mod tests {
 
         assert_pixel_color(&buffer, 0, 0, 0);
         assert_pixel_color(&buffer, 0, 5, 1);
+    }
+
+    #[test]
+    fn sprite_height_is_fixed_at_oam_scan() {
+        let rom = [0; 0x150];
+        let mut memory = Memory::with_rom_buffer(&rom);
+        let mut buffer = vec![0; 256 * 144 * 2];
+        let mut ppu = PPU::new();
+        memory.reg_mut().lcd_control = LCDControl::from_bits(0b1000_0110);
+        memory.reg_mut().object_palette_0 = DMGPalette::from_bits(0xe4);
+        memory.reg_mut().lcd_y = 12;
+        memory.reg_mut().lcd_stat.set_ppu_mode(PPUMode::OAMScan);
+        memory.reg_mut().sprites[..4].copy_from_slice(&[16, 8, 0, super::SPRITE_FLIP_V]);
+        memory.write8(0x8006, 0b1000_0000); // row 3, line 12 when flipped
+
+        ppu.step(&mut memory, &mut buffer, 80);
+        memory.write8(0xff40, 0b1000_0010);
+        ppu.step(&mut memory, &mut buffer, 172);
+
+        assert_pixel_color(&buffer, 0, 12, 1);
     }
 }
