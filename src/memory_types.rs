@@ -165,7 +165,6 @@ impl LCDControl {
         self.0 & Self::WINDOW_TILE_MAP_DATA_AREA != 0
     }
 
-    #[allow(dead_code, reason = "used by tests and planned LCD enable behavior")]
     pub const fn lcd_ppu_enable(self) -> bool {
         self.0 & Self::LCD_PPU_ENABLE != 0
     }

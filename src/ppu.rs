@@ -23,6 +23,7 @@ static COLORS: [(u8, u8); 4] = [(0xe7, 0x9c), (0x97, 0x08), (0x44, 0x31), (0x31,
 
 pub struct PPU {
     pub clock: u16,
+    lcd_on: bool,
     sprite_buffer: [OAMSprite; 10],
 }
 
@@ -82,12 +83,25 @@ fn sprite_tile_id(tile_id: u8, sprite_height: u8) -> u8 {
 
 impl PPU {
     pub fn new() -> PPU {
-        PPU { clock: 0, sprite_buffer: Default::default() }
+        PPU { clock: 0, lcd_on: true, sprite_buffer: Default::default() }
     }
 
     pub fn step(&mut self, mem: &mut Memory, buffer: &mut [u8], cycles: u16) -> (bool, bool) {
         let mut redraw = false;
         let mut vblank = false;
+
+        if !mem.reg().lcd_control.lcd_ppu_enable() {
+            let turned_off = self.lcd_on;
+            if turned_off {
+                self.turn_off(mem, buffer);
+            }
+            return (turned_off, false);
+        }
+        if !self.lcd_on {
+            self.lcd_on = true;
+            mem.reg_mut().lcd_stat.set_ppu_mode(PPUMode::OAMScan);
+        }
+
         self.clock += cycles;
 
         match mem.reg().lcd_stat.ppu_mode() {
@@ -159,6 +173,19 @@ impl PPU {
             }
         }
         (redraw, vblank)
+    }
+
+    /// Resets to the top of the frame and blanks the screen.
+    fn turn_off(&mut self, mem: &mut Memory, buffer: &mut [u8]) {
+        self.lcd_on = false;
+        self.clock = 0;
+        mem.reg_mut().lcd_y = 0;
+        mem.reg_mut().lcd_stat.set_ppu_mode(PPUMode::HBlank);
+
+        let (top, bottom) = COLORS[0];
+        for pixel in buffer.chunks_exact_mut(2) {
+            pixel.copy_from_slice(&[bottom, top]);
+        }
     }
 
     fn set_ly(mem: &mut Memory, ly: u8) {
@@ -313,6 +340,7 @@ mod tests {
         let mut memory = Memory::with_rom_buffer(&rom);
         let mut buffer = vec![0; 256 * 144 * 2];
         let mut ppu = PPU::new();
+        memory.reg_mut().lcd_control = LCDControl::from_bits(0x80);
 
         assert_eq!(memory.reg().lcd_stat.ppu_mode(), PPUMode::VBlank);
 
@@ -338,6 +366,7 @@ mod tests {
         let mut memory = Memory::with_rom_buffer(&rom);
         let mut buffer = vec![0; 256 * 144 * 2];
         let mut ppu = PPU::new();
+        memory.reg_mut().lcd_control = LCDControl::from_bits(0x80);
 
         memory.reg_mut().lcd_stat.set_ppu_mode(PPUMode::HBlank);
         memory.reg_mut().lcd_y = 40;
@@ -644,6 +673,7 @@ mod tests {
         let mut memory = Memory::with_rom_buffer(&rom);
         let mut buffer = vec![0; 256 * 144 * 2];
         let mut ppu = PPU::new();
+        memory.reg_mut().lcd_control = LCDControl::from_bits(0x80);
         memory.reg_mut().lcd_y = 0;
         memory.reg_mut().sprites[..8].copy_from_slice(&[
             16, 0, 1, 0,
@@ -663,6 +693,7 @@ mod tests {
         let mut memory = Memory::with_rom_buffer(&rom);
         let mut buffer = vec![0; 256 * 144 * 2];
         let mut ppu = PPU::new();
+        memory.reg_mut().lcd_control = LCDControl::from_bits(0x80);
 
         memory.reg_mut().lcd_stat.set_ppu_mode(PPUMode::HBlank);
         memory.reg_mut().lcd_y = 142;
@@ -678,5 +709,29 @@ mod tests {
         assert_eq!(memory.reg().lcd_y, 144);
         assert!(redraw);
         assert!(vblank);
+    }
+
+    #[test]
+    fn disabled_lcd_stops_and_blanks_until_reenabled() {
+        let rom = [0; 0x150];
+        let mut memory = Memory::with_rom_buffer(&rom);
+        let mut buffer = vec![0; 256 * 144 * 2];
+        let mut ppu = PPU::new();
+        memory.reg_mut().lcd_y = 100;
+
+        assert_eq!(ppu.step(&mut memory, &mut buffer, 4), (true, false));
+        assert_pixel_color(&buffer, 0, 0, 0);
+        assert_pixel_color(&buffer, 159, 143, 0);
+
+        for _ in 0..3 * 70224 / 4 {
+            assert_eq!(ppu.step(&mut memory, &mut buffer, 4), (false, false));
+        }
+        assert_eq!(memory.reg().lcd_y, 0);
+        assert_eq!(memory.reg().lcd_stat.ppu_mode(), PPUMode::HBlank);
+
+        memory.reg_mut().lcd_control = LCDControl::from_bits(0x80);
+        ppu.step(&mut memory, &mut buffer, 4);
+        assert_eq!(memory.reg().lcd_y, 0);
+        assert_eq!(memory.reg().lcd_stat.ppu_mode(), PPUMode::OAMScan);
     }
 }
