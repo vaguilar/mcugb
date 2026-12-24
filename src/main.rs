@@ -5,6 +5,7 @@ mod gb;
 mod ppu;
 mod memory;
 mod memory_types;
+mod pacer;
 mod rom;
 
 use clap::Parser;
@@ -210,25 +211,29 @@ fn main() {
     println!("ROM Size: {:?}", gb.mem.rom.header.rom_size);
     println!("RAM Size: {:?}", gb.mem.rom.header.ram_size);
     let mut frame_buffer: [u8; 256 * 256 * 2] = [0; 256 * 256 * 2];
+    let mut pacer = pacer::FramePacer::new();
     'running: loop {
-        for event in event_pump.poll_iter() {
-            if handle_event(&event, &mut gb) {
-                break 'running;
-            }
-        }
-
         if break_points.contains(&gb.cpu.pc) {
             eprintln!("!!! Hit break point at {:04X}", gb.cpu.pc);
             break 'running;
         }
 
-        let (_cycles, redraw) = gb.step(&mut frame_buffer);
+        let (cycles, redraw) = gb.step(&mut frame_buffer);
 
         if redraw {
             canvas.clear();
             texture.update(Rect::new(0, 0, 256, 256), &frame_buffer, 256 * 2).unwrap();
             canvas.copy(&texture, Rect::new(0, 0, 160, 144), None).unwrap();
             canvas.present();
+        }
+
+        if pacer.tick(cycles) {
+            // Polling is slow relative to a CPU step, so only do it once a frame.
+            for event in event_pump.poll_iter() {
+                if handle_event(&event, &mut gb) {
+                    break 'running;
+                }
+            }
         }
     }
 
