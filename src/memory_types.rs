@@ -210,6 +210,19 @@ impl LCDStatus {
         self.0 = (self.0 & !Self::INTERRUPT_SELECT) | (value & Self::INTERRUPT_SELECT);
     }
 
+    /// Whether any selected STAT interrupt source is currently active.
+    pub fn interrupt_active(self) -> bool {
+        const LYC_EQUAL: u8 = 1 << 2;
+        const LYC_SELECT: u8 = 1 << 6;
+        let mode_select = match self.ppu_mode() {
+            PPUMode::HBlank => 1 << 3,
+            PPUMode::VBlank => 1 << 4,
+            PPUMode::OAMScan => 1 << 5,
+            PPUMode::Drawing => 0,
+        };
+        self.0 & mode_select != 0 || (self.0 & LYC_EQUAL != 0 && self.0 & LYC_SELECT != 0)
+    }
+
     pub fn set_lyc_equal(&mut self, equal: bool) {
         const LYC_EQUAL: u8 = 1 << 2;
         if equal {

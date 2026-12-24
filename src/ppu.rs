@@ -1,5 +1,5 @@
 use crate::memory::Memory;
-use crate::memory_types::PPUMode;
+use crate::memory_types::{Interrupt, PPUMode};
 use bitmask_enum::bitmask;
 
 #[bitmask(u8)]
@@ -24,6 +24,7 @@ static COLORS: [(u8, u8); 4] = [(0xe7, 0x9c), (0x97, 0x08), (0x44, 0x31), (0x31,
 pub struct PPU {
     pub clock: u16,
     lcd_on: bool,
+    stat_active: bool,
     sprite_buffer: [OAMSprite; 10],
 }
 
@@ -83,7 +84,7 @@ fn sprite_tile_id(tile_id: u8, sprite_height: u8) -> u8 {
 
 impl PPU {
     pub fn new() -> PPU {
-        PPU { clock: 0, lcd_on: true, sprite_buffer: Default::default() }
+        PPU { clock: 0, lcd_on: true, stat_active: false, sprite_buffer: Default::default() }
     }
 
     pub fn step(&mut self, mem: &mut Memory, buffer: &mut [u8], cycles: u16) -> (bool, bool) {
@@ -109,7 +110,7 @@ impl PPU {
                 if self.clock >= 204 {
                     self.clock -= 204;
                     let lcd_y = mem.reg().lcd_y.wrapping_add(1);
-                    Self::set_ly(mem, lcd_y);
+                    mem.reg_mut().lcd_y = lcd_y;
 
                     if mem.reg().lcd_y == 144 {
                         mem.reg_mut().lcd_stat.set_ppu_mode(PPUMode::VBlank);
@@ -126,10 +127,10 @@ impl PPU {
                     let lcd_y = mem.reg().lcd_y.wrapping_add(1);
 
                     if lcd_y > 153 {
-                        Self::set_ly(mem, 0);
+                        mem.reg_mut().lcd_y = 0;
                         mem.reg_mut().lcd_stat.set_ppu_mode(PPUMode::OAMScan);
                     } else {
-                        Self::set_ly(mem, lcd_y);
+                        mem.reg_mut().lcd_y = lcd_y;
                     }
                 }
             }
@@ -172,12 +173,14 @@ impl PPU {
                 }
             }
         }
+        self.update_stat(mem);
         (redraw, vblank)
     }
 
     /// Resets to the top of the frame and blanks the screen.
     fn turn_off(&mut self, mem: &mut Memory, buffer: &mut [u8]) {
         self.lcd_on = false;
+        self.stat_active = false;
         self.clock = 0;
         mem.reg_mut().lcd_y = 0;
         mem.reg_mut().lcd_stat.set_ppu_mode(PPUMode::HBlank);
@@ -188,11 +191,18 @@ impl PPU {
         }
     }
 
-    fn set_ly(mem: &mut Memory, ly: u8) {
-        let lyc = mem.reg().lcd_yc;
+    /// Refreshes LYC coincidence and requests a STAT interrupt when the
+    /// combined interrupt sources go from inactive to active.
+    fn update_stat(&mut self, mem: &mut Memory) {
         let registers = mem.reg_mut();
-        registers.lcd_y = ly;
-        registers.lcd_stat.set_lyc_equal(ly == lyc);
+        let lyc_equal = registers.lcd_y == registers.lcd_yc;
+        registers.lcd_stat.set_lyc_equal(lyc_equal);
+
+        let active = registers.lcd_stat.interrupt_active();
+        if active && !self.stat_active {
+            registers.interrupts.insert(Interrupt::LCDC);
+        }
+        self.stat_active = active;
     }
 
     fn draw_scanline(&mut self, mem: &mut Memory, buffer: &mut [u8]) {
@@ -308,7 +318,7 @@ impl PPU {
 mod tests {
     use super::{read_oam_sprite, sprite_tile_id, OAMSprite, PPU};
     use crate::memory::Memory;
-    use crate::memory_types::{DMGPalette, LCDControl, PPUMode};
+    use crate::memory_types::{DMGPalette, Interrupt, LCDControl, PPUMode};
 
     fn assert_pixel_color(buffer: &[u8], x: usize, y: usize, color: usize) {
         let offset = ((y * 256) + x) * 2;
@@ -733,5 +743,56 @@ mod tests {
         ppu.step(&mut memory, &mut buffer, 4);
         assert_eq!(memory.reg().lcd_y, 0);
         assert_eq!(memory.reg().lcd_stat.ppu_mode(), PPUMode::OAMScan);
+    }
+
+    #[test]
+    fn lyc_write_updates_coincidence_without_a_line_change() {
+        let rom = [0; 0x150];
+        let mut memory = Memory::with_rom_buffer(&rom);
+        let mut buffer = vec![0; 256 * 144 * 2];
+        let mut ppu = PPU::new();
+        memory.reg_mut().lcd_control = LCDControl::from_bits(0x80);
+
+        for (lyc, flag) in [(0, 4), (9, 0)].iter().copied() {
+            memory.write8(0xff45, lyc);
+            ppu.step(&mut memory, &mut buffer, 4);
+            assert_eq!(memory.read8(0xff41) & 4, flag);
+        }
+    }
+
+    #[test]
+    fn stat_interrupts_fire_once_per_activation() {
+        // (STAT select bits, LYC, expected interrupts in one frame)
+        for (select, lyc, expected) in [
+            (0x00, 40, 0),
+            (0x08, 40, 144),
+            (0x10, 40, 1),
+            (0x20, 40, 144),
+            (0x40, 40, 1),
+            (0x40, 200, 0),
+            // LYC overlaps HBlank on line 40 and OAM scan on line 41
+            (0x48, 40, 143),
+        ].iter().copied() {
+            let rom = [0; 0x150];
+            let mut memory = Memory::with_rom_buffer(&rom);
+            let mut buffer = vec![0; 256 * 144 * 2];
+            let mut ppu = PPU::new();
+            memory.reg_mut().lcd_control = LCDControl::from_bits(0x80);
+            memory.reg_mut().lcd_y = 153;
+            memory.reg_mut().lcd_yc = lyc;
+            memory.write8(0xff41, select);
+            ppu.step(&mut memory, &mut buffer, 4);
+            memory.write8(0xff0f, 0);
+
+            let mut count = 0;
+            for _ in 0..70224 / 4 {
+                ppu.step(&mut memory, &mut buffer, 4);
+                if memory.reg().interrupts.contains(Interrupt::LCDC) {
+                    count += 1;
+                    memory.write8(0xff0f, 0);
+                }
+            }
+            assert_eq!(count, expected, "select {:#04x}, LYC {}", select, lyc);
+        }
     }
 }
