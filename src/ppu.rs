@@ -152,7 +152,7 @@ impl PPU {
                         let sprite = read_oam_sprite(mem, index);
                         let sprite_y_end = sprite.screen_y() + self.sprite_height as i16;
                         let ly = ly as i16;
-                        if sprite.x != 0 && ly >= sprite.screen_y() && ly < sprite_y_end {
+                        if ly >= sprite.screen_y() && ly < sprite_y_end {
                             self.sprite_buffer[i] = sprite;
                             i += 1;
                             if i >= 10 { break }
@@ -704,8 +704,8 @@ mod tests {
 
         ppu.step(&mut memory, &mut buffer, 80);
 
-        assert_eq!(ppu.sprite_buffer[0].x, 1);
-        assert_eq!(ppu.sprite_buffer[0].tile_id, 2);
+        assert_eq!(ppu.sprite_buffer[1].x, 1);
+        assert_eq!(ppu.sprite_buffer[1].tile_id, 2);
     }
 
     #[test]
@@ -847,5 +847,26 @@ mod tests {
         ppu.step(&mut memory, &mut buffer, 172);
 
         assert_pixel_color(&buffer, 0, 12, 1);
+    }
+
+    #[test]
+    fn hidden_sprites_at_x_zero_count_toward_line_limit() {
+        let rom = [0; 0x150];
+        let mut memory = Memory::with_rom_buffer(&rom);
+        let mut buffer = vec![0; 256 * 144 * 2];
+        let mut ppu = PPU::new();
+        memory.reg_mut().lcd_control = LCDControl::from_bits(0b1000_0010);
+        memory.reg_mut().object_palette_0 = DMGPalette::from_bits(0xe4);
+        memory.reg_mut().lcd_stat.set_ppu_mode(PPUMode::OAMScan);
+        memory.write8(0x8000, 0xff);
+        for sprite in memory.reg_mut().sprites.chunks_exact_mut(4).take(10) {
+            sprite.copy_from_slice(&[16, 0, 0, 0]);
+        }
+        memory.reg_mut().sprites[40..44].copy_from_slice(&[16, 8, 0, 0]);
+
+        ppu.step(&mut memory, &mut buffer, 80);
+        ppu.step(&mut memory, &mut buffer, 172);
+
+        assert_pixel_color(&buffer, 0, 0, 0);
     }
 }
